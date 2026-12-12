@@ -2,6 +2,7 @@ package asia.jpedu.mail.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -69,7 +70,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -77,17 +77,17 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
-import androidx.compose.material3.SwipeToDismissBox
-import androidx.compose.material3.SwipeToDismissBoxState
-import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -103,6 +103,7 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -672,7 +673,6 @@ fun SelectionTopBar(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun JmailSwipeActionRow(
     itemKey: Any,
@@ -693,154 +693,118 @@ fun JmailSwipeActionRow(
     val latestSlideOut by rememberUpdatedState(slideOutOnDelete)
     val latestOnStartToEnd by rememberUpdatedState(onSwipeStartToEnd)
     val latestOnDelete by rememberUpdatedState(onSwipeDelete)
-
     var isDismissed by remember(itemKey) { mutableStateOf(false) }
     var deleteDispatched by remember(itemKey) { mutableStateOf(false) }
     var lastResetSignal by remember(itemKey) { mutableStateOf(resetSignal) }
-
+    var offsetPx by remember(itemKey) { mutableFloatStateOf(0f) }
+    var rowWidthPx by remember(itemKey) { mutableIntStateOf(0) }
+    var settleJob by remember(itemKey) { mutableStateOf<Job?>(null) }
     val haptic = LocalHapticFeedback.current
     val density = LocalDensity.current
-
-    val dismissState = remember(itemKey, density) {
-        SwipeToDismissBoxState(
-            initialValue = SwipeToDismissBoxValue.Settled,
-            density = density,
-            confirmValueChange = { value ->
-                when (value) {
-                    SwipeToDismissBoxValue.StartToEnd -> { latestOnStartToEnd?.invoke(); false }
-                    SwipeToDismissBoxValue.EndToStart -> if (latestSlideOut) true else { latestOnDelete(); false }
-                    SwipeToDismissBoxValue.Settled -> true
-                }
-            },
-            positionalThreshold = { totalDistance -> totalDistance * 0.35f }
-        )
-    }
+    val scope = rememberCoroutineScope()
     val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    val velTh = with(density) { 125.dp.toPx() }
 
-    val swipeDirection by remember(dismissState) {
-        derivedStateOf { dismissState.dismissDirection }
-    }
-    val thresholdCrossed by remember(dismissState) {
+    val thresholdCrossed by remember(itemKey) {
         derivedStateOf {
-            (dismissState.targetValue == SwipeToDismissBoxValue.StartToEnd && latestOnStartToEnd != null) ||
-                dismissState.targetValue == SwipeToDismissBoxValue.EndToStart
+            val w = rowWidthPx
+            w > 0 && (offsetPx <= -w * 0.35f || (offsetPx >= w * 0.35f && latestOnStartToEnd != null))
         }
     }
     val iconScaleState = animateFloatAsState(
         targetValue = if (thresholdCrossed) 1.12f else 0.86f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioMediumBouncy,
-            stiffness = Spring.StiffnessMedium
-        ),
+        animationSpec = spring(Spring.DampingRatioMediumBouncy, Spring.StiffnessMedium),
         label = "swipeIconScale"
     )
-
-    LaunchedEffect(thresholdCrossed) {
-        if (thresholdCrossed) {
-            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+    fun settleTo(target: Float, initV: Float = 0f, onDone: (() -> Unit)? = null) {
+        settleJob?.cancel()
+        settleJob = scope.launch {
+            animate(offsetPx, target, initV, if (target == 0f) spring(0.85f, Spring.StiffnessMediumLow) else tween(180)) { v, _ -> offsetPx = v }
+            onDone?.invoke()
         }
     }
+    fun resetRow() { settleJob?.cancel(); offsetPx = 0f; deleteDispatched = false; isDismissed = false }
 
-    LaunchedEffect(dismissState.currentValue) {
-        if (dismissState.currentValue == SwipeToDismissBoxValue.EndToStart &&
-            latestSlideOut &&
-            !deleteDispatched
-        ) {
-            deleteDispatched = true
-            isDismissed = true
-            latestOnDelete()
-        }
-    }
-
+    LaunchedEffect(thresholdCrossed) { if (thresholdCrossed) haptic.performHapticFeedback(HapticFeedbackType.LongPress) }
     LaunchedEffect(resetSignal) {
         if (resetSignal != lastResetSignal) {
             lastResetSignal = resetSignal
-            if (isDismissed || deleteDispatched || dismissState.currentValue != SwipeToDismissBoxValue.Settled) {
-                dismissState.snapTo(SwipeToDismissBoxValue.Settled)
-                deleteDispatched = false
-                isDismissed = false
-            }
+            if (isDismissed || deleteDispatched || offsetPx != 0f) resetRow()
         }
     }
-
-    LaunchedEffect(isDismissed) {
-        if (isDismissed) {
-            delay(12000L)
-            dismissState.snapTo(SwipeToDismissBoxValue.Settled)
-            deleteDispatched = false
-            isDismissed = false
-        }
-    }
+    LaunchedEffect(isDismissed) { if (isDismissed) { delay(12000L); resetRow() } }
 
     val deleteBgColor = if (isDark) Color(0xFFB3261E) else Color(0xFFD93025)
-    val padHPx = with(density) { padH.roundToPx() }
-    val padVPx = with(density) { padV.roundToPx() }
-    val gapPx = with(density) { 6.dp.roundToPx() }
-    val fadeRangePx = with(density) { 24.dp.toPx() }.coerceAtLeast(1f)
+    val padHPx: Int; val padVPx: Int; val gapPx: Int; val fadeRangePx: Float
+    with(density) { padHPx = padH.roundToPx(); padVPx = padV.roundToPx(); gapPx = 6.dp.roundToPx(); fadeRangePx = 24.dp.toPx().coerceAtLeast(1f) }
 
     AnimatedVisibility(
         visible = !isDismissed,
-        enter = expandVertically(animationSpec = tween(200)) + fadeIn(animationSpec = tween(140)),
-        exit = shrinkVertically(animationSpec = tween(200)) + fadeOut(animationSpec = tween(140)),
+        enter = expandVertically(tween(200)) + fadeIn(tween(140)),
+        exit = shrinkVertically(tween(200)) + fadeOut(tween(140)),
         modifier = modifier
     ) {
-        SwipeToDismissBox(
-            state = dismissState,
-            enableDismissFromStartToEnd = enabled && onSwipeStartToEnd != null,
-            enableDismissFromEndToStart = enabled,
-            gesturesEnabled = enabled,
-            backgroundContent = {
-                val isDelete = swipeDirection == SwipeToDismissBoxValue.EndToStart
-                val isStart = swipeDirection == SwipeToDismissBoxValue.StartToEnd && startToEndIcon != null
-                val pillColor = when {
-                    isDelete -> deleteBgColor
-                    isStart -> startToEndColor
-                    else -> Color.Transparent
-                }
-                Box(modifier = Modifier.fillMaxSize()) {
-                    if (isDelete || isStart) {
-                        Box(
-                            modifier = Modifier
-                                .layout { measurable, constraints ->
-                                    val raw = runCatching { dismissState.requireOffset() }.getOrDefault(0f)
-                                    val offsetPx = if (raw.isFinite()) raw else 0f
-                                    val maxPillW = (constraints.maxWidth - padHPx * 2).coerceAtLeast(0)
-                                    val pillH = (constraints.maxHeight - padVPx * 2).coerceAtLeast(0)
-                                    val pillW = (abs(offsetPx) - gapPx).roundToInt().coerceIn(0, maxPillW)
-                                    val placeable = measurable.measure(Constraints.fixed(pillW, pillH))
-                                    layout(constraints.maxWidth, constraints.maxHeight) {
-                                        if (pillW > 0) {
-                                            val x = if (offsetPx >= 0f) padHPx else constraints.maxWidth - padHPx - pillW
-                                            placeable.placeRelative(x, padVPx)
-                                        }
-                                    }
-                                }
-                                .clip(pillShape)
-                                .clipToBounds()
-                                .background(pillColor),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = if (isDelete) Icons.Default.DeleteOutline else startToEndIcon!!,
-                                contentDescription = if (isDelete) "滑动删除" else startToEndDescription,
-                                tint = Color.White,
-                                modifier = Modifier
-                                    .requiredSize(22.dp)
-                                    .graphicsLayer {
-                                        val raw = runCatching { dismissState.requireOffset() }.getOrDefault(0f)
-                                        val revealed = if (raw.isFinite()) (abs(raw) - gapPx).coerceAtLeast(0f) else 0f
-                                        alpha = (revealed / fadeRangePx).coerceIn(0f, 1f)
-                                        val s = iconScaleState.value
-                                        scaleX = s
-                                        scaleY = s
-                                    }
-                            )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .onSizeChanged { rowWidthPx = it.width }
+                .directionalDrag(
+                    key = itemKey,
+                    enabled = enabled,
+                    allowPos = onSwipeStartToEnd != null,
+                    onLock = { settleJob?.cancel() },
+                    onDrag = { d ->
+                        val maxR = if (latestOnStartToEnd != null && rowWidthPx > 0) rowWidthPx.toFloat() else 0f
+                        val minL = if (rowWidthPx > 0) -rowWidthPx.toFloat() else Float.NEGATIVE_INFINITY
+                        offsetPx = (offsetPx + d).coerceIn(minL, maxR)
+                    },
+                    onEnd = { v, cancelled ->
+                        val ok = !cancelled && rowWidthPx > 0; val th = rowWidthPx * 0.35f
+                        val del = ok && offsetPx < 0f && (v <= -velTh || (v < velTh && -offsetPx >= th))
+                        val start = ok && latestOnStartToEnd != null && offsetPx > 0f && (v >= velTh || (v > -velTh && offsetPx >= th))
+                        when {
+                            del && latestSlideOut -> settleTo(-rowWidthPx.toFloat(), v.coerceAtMost(0f)) {
+                                if (!deleteDispatched) { deleteDispatched = true; isDismissed = true; latestOnDelete() }
+                            }
+                            del -> { latestOnDelete(); settleTo(0f) }
+                            start -> { latestOnStartToEnd?.invoke(); settleTo(0f) }
+                            else -> settleTo(0f)
                         }
                     }
+                )
+        ) {
+            val isDelete = offsetPx < 0f
+            val isStart = offsetPx > 0f && startToEndIcon != null
+            if (isDelete || isStart) {
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .layout { measurable, constraints ->
+                            val maxPillW = (constraints.maxWidth - padHPx * 2).coerceAtLeast(0)
+                            val pillH = (constraints.maxHeight - padVPx * 2).coerceAtLeast(0)
+                            val pillW = (abs(offsetPx) - gapPx).roundToInt().coerceIn(0, maxPillW)
+                            val placeable = measurable.measure(Constraints.fixed(pillW, pillH))
+                            layout(constraints.maxWidth, constraints.maxHeight) {
+                                if (pillW > 0) placeable.placeRelative(if (offsetPx >= 0f) padHPx else constraints.maxWidth - padHPx - pillW, padVPx)
+                            }
+                        }
+                        .clip(pillShape)
+                        .clipToBounds()
+                        .background(if (isDelete) deleteBgColor else startToEndColor),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (isDelete) Icons.Default.DeleteOutline else startToEndIcon!!,
+                        contentDescription = if (isDelete) "滑动删除" else startToEndDescription,
+                        tint = Color.White,
+                        modifier = Modifier.requiredSize(22.dp).graphicsLayer {
+                            alpha = ((abs(offsetPx) - gapPx).coerceAtLeast(0f) / fadeRangePx).coerceIn(0f, 1f)
+                            val s = iconScaleState.value; scaleX = s; scaleY = s
+                        }
+                    )
                 }
             }
-        ) {
-            content()
+            Box(modifier = Modifier.graphicsLayer { translationX = offsetPx }) { content() }
         }
     }
 }
